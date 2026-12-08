@@ -85,7 +85,7 @@ export class TextNode extends AbstractNode {
 	}
 
 	toString(): string {
-		return this.rawText;
+		return this.rawText.replace(/</g, '&lt;');
 	}
 
 	toJSON() {
@@ -292,7 +292,11 @@ export class HTMLElement extends AbstractNode {
 
 	/** Retrieves the content of this node as an HTML string */
 	get innerHTML() {
+		const verbatim = kVerbatimTextElements[this.tagName?.toLowerCase() as keyof typeof kVerbatimTextElements];
 		return this.childNodes.map((child) => {
+			if (verbatim && child instanceof TextNode) {
+				return child.rawText;
+			}
 			return child.toString();
 		}).join('');
 	}
@@ -882,6 +886,30 @@ const kBlockTextElements = {
 	style: true,
 	pre: true
 };
+// Elements whose content is raw text or RCDATA in HTML: markup inside them is
+// inert text in the browser, so it must never become element children here.
+// Their text is always kept, unlike script/style content which is opt-in.
+const kRawTextElements = {
+	textarea: true,
+	title: true,
+	iframe: true,
+	xmp: true,
+	noembed: true,
+	noframes: true
+};
+// Elements whose text children serialize verbatim, matching the HTML
+// serialization spec. Text anywhere else must escape '<' or it can be
+// re-read as live markup when the serialized output is parsed again.
+const kVerbatimTextElements = {
+	script: true,
+	style: true,
+	noscript: true,
+	xmp: true,
+	iframe: true,
+	noembed: true,
+	noframes: true,
+	plaintext: true
+};
 
 /**
  * Parses HTML and returns a root element
@@ -933,7 +961,15 @@ export function parse(data: string, options?: ParsingOptions) {
 			currentParent = currentParent.appendChild(
 				new HTMLElement(match[2] || '', match[3]?.trim() || ''));
 			stack.push(currentParent);
-			if (kBlockTextElements[match[2] as keyof typeof kBlockTextElements]) {
+			if (match[2] === 'plaintext') {
+				// <plaintext> has no closing tag in HTML: everything after it is text.
+				const text = data.slice(kMarkupPattern.lastIndex);
+				if (text.length > 0) {
+					currentParent.appendChild(new TextNode(text));
+				}
+				lastTextPos = kMarkupPattern.lastIndex = data.length + 1;
+			} else if (kBlockTextElements[match[2] as keyof typeof kBlockTextElements] ||
+				kRawTextElements[match[2] as keyof typeof kRawTextElements]) {
 				// Find next </script> / </style> / … allowing whitespace before `>`,
 				// e.g. `</script\n>` or `</script >` (common in XFA template XML).
 				const closePattern = new RegExp('</' + match[2] + '\\s*>', 'ig');
@@ -941,7 +977,8 @@ export function parse(data: string, options?: ParsingOptions) {
 				const closeMatch = closePattern.exec(data);
 				const index = closeMatch ? closeMatch.index : -1;
 				const closeLength = closeMatch ? closeMatch[0].length : 0;
-				if (options[match[2] as keyof typeof options]) {
+				if (options[match[2] as keyof typeof options] ||
+					kRawTextElements[match[2] as keyof typeof kRawTextElements]) {
 					let text: string;
 					if (index == -1) {
 						// there is no matching ending for the text element.
@@ -980,6 +1017,11 @@ export function parse(data: string, options?: ParsingOptions) {
 					stack.pop();
 					currentParent = arr_back(stack) || root;
 					break;
+				} else if (currentParent.tagName === 'template') {
+					// A closing tag can never cross a <template> boundary: browsers
+					// only close templates on </template> or EOF, so unwinding must
+					// not escape the inert template fragment either.
+					break;
 				} else if (stack.length > 1) {
 					// Close unclosed child tag before closing the parent
 					// This handles cases like <a><b>text</a> where <b> should be closed before </a>
@@ -1007,6 +1049,18 @@ export function parse(data: string, options?: ParsingOptions) {
 		// Handle each error elements.
 		const last = stack.pop()!;
 		const oneBefore = arr_back(stack) || root;
+		let insideTemplate = last.tagName === 'template';
+		for (let anc = last.parentNode; anc && !insideTemplate; anc = anc.parentNode) {
+			if ((anc as HTMLElement).tagName === 'template') {
+				insideTemplate = true;
+			}
+		}
+		if (insideTemplate) {
+			// Browsers keep an unclosed <template> in place: its children stay inside
+			// the template content fragment, where they are inert. Dropping these
+			// elements here would either lose content or re-parent it as live markup.
+			continue;
+		}
 		if (last.parentNode && last.parentNode instanceof HTMLElement && last.parentNode.parentNode) {
 			if (last.parentNode === oneBefore && last.tagName === oneBefore.tagName) {
 				if(debug) console.log(last.tagName, 'is probably supposed to close', oneBefore.tagName)
