@@ -1017,6 +1017,11 @@ export function parse(data: string, options?: ParsingOptions) {
 					stack.pop();
 					currentParent = arr_back(stack) || root;
 					break;
+				} else if (currentParent.tagName === 'template') {
+					// A closing tag can never cross a <template> boundary: browsers
+					// only close templates on </template> or EOF, so unwinding must
+					// not escape the inert template fragment either.
+					break;
 				} else if (stack.length > 1) {
 					// Close unclosed child tag before closing the parent
 					// This handles cases like <a><b>text</a> where <b> should be closed before </a>
@@ -1044,10 +1049,16 @@ export function parse(data: string, options?: ParsingOptions) {
 		// Handle each error elements.
 		const last = stack.pop()!;
 		const oneBefore = arr_back(stack) || root;
-		if (last.tagName === 'template') {
+		let insideTemplate = last.tagName === 'template';
+		for (let anc = last.parentNode; anc && !insideTemplate; anc = anc.parentNode) {
+			if ((anc as HTMLElement).tagName === 'template') {
+				insideTemplate = true;
+			}
+		}
+		if (insideTemplate) {
 			// Browsers keep an unclosed <template> in place: its children stay inside
-			// the template content fragment, where they are inert. Dropping the element
-			// here would re-parent them as live markup.
+			// the template content fragment, where they are inert. Dropping these
+			// elements here would either lose content or re-parent it as live markup.
 			continue;
 		}
 		if (last.parentNode && last.parentNode instanceof HTMLElement && last.parentNode.parentNode) {

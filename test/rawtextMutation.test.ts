@@ -54,4 +54,25 @@ describe('raw-text element content', () => {
 		const root = parse('<div><plaintext><b>bold</b>');
 		expect(root.querySelectorAll('b').length).toEqual(0);
 	});
+
+	it('stray closing tags cannot escape a template', () => {
+		const serialized = parse('<template><img src=x onerror=1></bogus><svg onload=1>').toString();
+		// browsers ignore the unmatched closing tag: the svg stays inside the inert fragment
+		expect(serialized).toBe('<template><img src=x onerror=1 /><svg onload=1></svg></template>');
+	});
+
+	it('closing tags cannot cross a nested template boundary', () => {
+		const serialized = parse('<div><template><span><img src=x onerror=1></div><svg onload=1>').toString();
+		expect(serialized.indexOf('</template><svg')).toBe(-1);
+	});
+
+	it('legitimate </template> still closes the template', () => {
+		const serialized = parse('<template><img src=x></template><svg onload=1>').toString();
+		expect(serialized).toBe('<template><img src=x /></template><svg onload=1></svg>');
+	});
+
+	it('keeps unclosed elements inside template at EOF', () => {
+		const serialized = parse('<div><template><span><img src=x onerror=1>').toString();
+		expect(serialized).toBe('<div><template><span><img src=x onerror=1 /></span></template></div>');
+	});
 });
